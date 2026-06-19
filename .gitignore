@@ -216,3 +216,20 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Project-specific
+.env
+.env.local
+data/
+results/
+*.pcap
+*.pcapng
+*.sqlite
+*.db
+notebooks/.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
