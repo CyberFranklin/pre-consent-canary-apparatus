@@ -1,0 +1,47 @@
+[project]
+name = "pre-consent-canary-apparatus"
+version = "0.1.0"
+description = "Cryptographic canary protocol and intent-aware proxy for measuring pre-consent data exfiltration in consumer finance mobile applications. MS Software Engineering thesis."
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [
+    { name = "Davonne Franklin" }
+]
+dependencies = [
+    "cryptography>=42.0.0",
+    "sqlalchemy>=2.0.0",
+    "requests>=2.31.0",
+    "python-dotenv>=1.0.0",
+    "plaid-python>=18.0.0",
+    "pyyaml>=6.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.4.0",
+    "ipython>=8.0.0",
+    "mitmproxy>=10.0.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
