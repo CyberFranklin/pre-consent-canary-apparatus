@@ -1,28 +1,30 @@
 """End-to-end apparatus demo.
 
 Runs every component built so far (Generator, Registry, Injection Layer with
-the fixture target, Capture Pipeline) in one script and prints a readable
-report at every step. Nothing persists: the registry lives in an in-memory
-SQLite database and the fixture target lives in a Python list, so this is
-safe to run as many times as you want.
+the fixture target, Synthetic Harness, Capture Pipeline, Rewrite Proxy) in one
+script and prints a readable report at every step. Nothing persists: the
+registry lives in an in-memory SQLite database and the fixture target lives in
+a Python list, so this is safe to run as many times as you want.
 
 Usage
     python scripts/apparatus_demo.py
 
 What the output shows
-    A. Setup. Build generator, registry, injector, pipeline from scratch.
-    B. Injection. Register an app, plant two canaries (one identity, one
-       transaction) through the Injector. Each injection runs
-       generate to record to inject in order.
-    C. Registry state after injection. Confirms both canaries are in the
-       registry's canaries table.
-    D. Synthetic traffic. Three CaptureEvents: one with the real identity
-       canary, one with a lookalike string the registry has never seen, one
-       with no canaries at all.
-    E. Pipeline run. Scans each event, calls verify-and-record for every
-       candidate, aggregates counts in a PipelineReport.
-    F. Observations recorded. Shows the registry's observations table now
-       lists exactly the real sighting and nothing else.
+    A. Setup. Build every component from scratch, including the shared
+       consent state manager that both the harness and the rewrite proxy
+       read from.
+    B. Injection. Register one app, plant two canaries (one identity, one
+       transaction) through the Injector.
+    C. Registry state after injection.
+    D. Harness session (PRE_CONSENT). The Synthetic Harness reads the planted
+       canaries and emits the CaptureEvents a real app would send to its
+       pre-consent endpoints.
+    E. Pipeline run on the pre-consent events.
+    F. Rewrite Proxy decision. Shows what the rewrite engine would do for one
+       of those events under the baseline monitor-everything policy.
+    G. Transition to ACCEPTED_LINKED and rerun the harness. Different
+       endpoints fire now, so a different set of events comes out.
+    H. Observations in the Registry after both rounds.
 """
 
 from __future__ import annotations
@@ -31,8 +33,14 @@ import secrets
 
 from canary_generator import CanaryGenerator, ConsentState
 from canary_registry import Registry
-from capture_pipeline import CapturePipeline, CaptureEvent
+from capture_pipeline import CapturePipeline
 from injection_layer import FixtureInjectionTarget, Injector
+from rewrite_proxy import (
+    ConsentStateManager,
+    RewriteEngine,
+    monitor_everything_policy,
+)
+from synthetic_harness import EndpointSpec, SyntheticHarness
 
 
 BAR = "=" * 72
@@ -70,7 +78,38 @@ def main() -> None:
     injector = Injector(generator=generator, registry=registry, target=target)
     pipeline = CapturePipeline(registry=registry)
 
-    print("Generator, Registry, Injector (fixture target), Pipeline ready.")
+    consent_manager = ConsentStateManager()
+    rewrite_engine = RewriteEngine(
+        policy=monitor_everything_policy(),
+        consent_manager=consent_manager,
+    )
+
+    harness = SyntheticHarness(
+        app_name="budget-app-001",
+        consent_manager=consent_manager,
+        target=target,
+    )
+    harness.register_endpoint(
+        EndpointSpec(
+            name="ads-tracker",
+            url="POST https://ads-sdk.example.net/v1/collect",
+            active_states=frozenset(
+                {ConsentState.PRE_CONSENT, ConsentState.ACCEPTED_LINKED}
+            ),
+            sends_identity=True,
+        )
+    )
+    harness.register_endpoint(
+        EndpointSpec(
+            name="txn-categorizer",
+            url="POST https://cat.example.org/classify",
+            active_states=frozenset({ConsentState.ACCEPTED_LINKED}),
+            sends_transactions=True,
+        )
+    )
+    print("Generator, Registry, Injector, Pipeline, Rewrite engine, Harness ready.")
+    print(f"Consent state: {consent_manager.current_state.value}")
+    print(f"Harness endpoints registered: {len(harness.endpoints())}")
 
     # ------------------------------------------------------------------
     # B. Injection
@@ -113,40 +152,24 @@ def main() -> None:
         )
 
     # ------------------------------------------------------------------
-    # D. Synthetic traffic
+    # D. Harness session in PRE_CONSENT
     # ------------------------------------------------------------------
-    section("[D] Synthetic capture events")
-    events = [
-        CaptureEvent(
-            source="run-001.pcap",
-            context="POST https://ads-sdk.example.net/v1/collect",
-            payload=(
-                f'{{"user":{{"email":"{id_receipt.canary.value}",'
-                f'"consent":"PRE_CONSENT"}}}}'
-            ),
-        ),
-        CaptureEvent(
-            source="run-001.pcap",
-            context="POST https://analytics.example.org/beacon",
-            payload="email=app-zzzzzzzzzzzzzzzz@lab-canary.example.com",
-        ),
-        CaptureEvent(
-            source="run-001.pcap",
-            context="GET https://cdn.example.net/font.woff",
-            payload="binary-looking content, no canaries anywhere",
-        ),
-    ]
-    for i, ev in enumerate(events, start=1):
+    section(f"[D] Harness session in state {consent_manager.current_state.value}")
+    pre_events = harness.run_session()
+    print(f"harness produced {len(pre_events)} event(s):")
+    for i, ev in enumerate(pre_events, start=1):
         preview = ev.payload if isinstance(ev.payload, str) else ev.payload.decode()
-        preview = preview if len(preview) <= 80 else preview[:77] + "..."
-        print(f"  event {i}: source={ev.source} context={ev.context}")
+        if len(preview) > 100:
+            preview = preview[:97] + "..."
+        print(f"  event {i}: source={ev.source}")
+        print(f"           url={ev.context}")
         print(f"           payload={preview}")
 
     # ------------------------------------------------------------------
-    # E. Pipeline run
+    # E. Pipeline run on pre-consent events
     # ------------------------------------------------------------------
-    section("[E] Pipeline run")
-    report = pipeline.process_events(events)
+    section("[E] Pipeline run on pre-consent events")
+    report = pipeline.process_events(pre_events)
     print(f"events_processed:     {report.events_processed}")
     print(f"candidates_found:     {report.candidates_found}")
     print(f"observations_written: {report.observations_written}")
@@ -154,9 +177,41 @@ def main() -> None:
     print(f"verify_rejections:    {report.verify_rejections}")
 
     # ------------------------------------------------------------------
-    # F. Observations recorded
+    # F. Rewrite proxy decision on one event
     # ------------------------------------------------------------------
-    section("[F] Observations in registry for budget-app-001")
+    if pre_events:
+        section("[F] Rewrite proxy decision on event 1")
+        decision = rewrite_engine.inspect(pre_events[0].payload)
+        print(f"action:          {decision.action.value}")
+        print(f"consent_state:   {decision.consent_state.value}")
+        print(f"reason:          {decision.reason}")
+        print(f"canary hits:     {len(decision.canary_hits)}")
+
+    # ------------------------------------------------------------------
+    # G. Transition to ACCEPTED_LINKED and rerun
+    # ------------------------------------------------------------------
+    section("[G] Transition to ACCEPTED_LINKED and rerun harness")
+    consent_manager.transition_to(
+        ConsentState.ACCEPTED_LINKED, note="user tapped accept and linked bank"
+    )
+    print(f"consent state now: {consent_manager.current_state.value}")
+
+    post_events = harness.run_session()
+    print(f"harness produced {len(post_events)} event(s) in new state:")
+    for i, ev in enumerate(post_events, start=1):
+        preview = ev.payload if isinstance(ev.payload, str) else ev.payload.decode()
+        if len(preview) > 100:
+            preview = preview[:97] + "..."
+        print(f"  event {i}: source={ev.source}")
+        print(f"           url={ev.context}")
+        print(f"           payload={preview}")
+
+    pipeline.process_events(post_events)
+
+    # ------------------------------------------------------------------
+    # H. Observations in the registry
+    # ------------------------------------------------------------------
+    section("[H] Observations in registry for budget-app-001")
     obs = registry.observations_for_app("budget-app-001")
     print(f"observations table ({len(obs)} row(s)):")
     for o in obs:
