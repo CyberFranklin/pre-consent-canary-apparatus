@@ -228,3 +228,43 @@ def test_repeated_calls_produce_distinct_canaries(gen: CanaryGenerator) -> None:
     assert c1.value != c2.value
     assert c1.nonce != c2.nonce
     assert c1.tag != c2.tag
+
+
+# ---------------------------------------------------------------------- #
+# Regression: transaction tag containing dashes must still verify
+# ---------------------------------------------------------------------- #
+
+
+def test_many_transaction_canaries_all_verify(gen: CanaryGenerator) -> None:
+    """Base64url tags can contain '-' and '_'. Generating a batch and verifying
+    every one guards against the earlier bug where _extract_tag split on '-'
+    and silently failed when the tag itself contained a dash.
+    """
+    batch = [
+        gen.generate_transaction("budget-app", ConsentState.ACCEPTED_LINKED)
+        for _ in range(50)
+    ]
+    for canary in batch:
+        assert gen.verify(
+            canary.value,
+            app_id=canary.app_id,
+            consent_state=canary.consent_state,
+            issued_at=canary.issued_at,
+            nonce=canary.nonce,
+        ), f"Transaction canary failed to verify: {canary.value}"
+
+
+def test_many_identity_canaries_all_verify(gen: CanaryGenerator) -> None:
+    """Same guard for identity canaries, which can also carry dashes in the tag."""
+    batch = [
+        gen.generate_identity("budget-app", ConsentState.PRE_CONSENT)
+        for _ in range(50)
+    ]
+    for canary in batch:
+        assert gen.verify(
+            canary.value,
+            app_id=canary.app_id,
+            consent_state=canary.consent_state,
+            issued_at=canary.issued_at,
+            nonce=canary.nonce,
+        ), f"Identity canary failed to verify: {canary.value}"
