@@ -18,6 +18,7 @@ canary, but only someone with the key can forge one.
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import datetime, timezone
 
@@ -37,6 +38,15 @@ IDENTITY_DOMAIN = "lab-canary.example.com"
 # shorter than 32 bytes weakens the protocol below SHA-256's design
 # strength, so I reject those at construction time.
 MIN_SECRET_BYTES = 32
+
+# Expected tag length. Matches common.crypto.DEFAULT_TAG_LENGTH. Kept as a
+# local constant so the extractor can validate without a cross-module import.
+DEFAULT_TAG_LENGTH = 16
+
+# Suffix that terminates a transaction canary: "-MERCHANT-" followed by a
+# four-digit code at end of string. Pulled out as a module-level compiled
+# pattern so _extract_tag is cheap on the hot path.
+TRANSACTION_SUFFIX_PATTERN = re.compile(r"-MERCHANT-\d{4}$")
 
 
 class CanaryGenerator:
@@ -164,9 +174,15 @@ class CanaryGenerator:
             return local_part[len("app-"):] or None
 
         if canary_value.startswith("CRYPTOCANARY-"):
-            segments = canary_value.split("-")
-            # Expected layout: ["CRYPTOCANARY", "<tag>", "MERCHANT", "<NNNN>"]
-            if len(segments) == 4 and segments[2] == "MERCHANT":
-                return segments[1] or None
+            # Format: CRYPTOCANARY-<16-char-tag>-MERCHANT-<4-digit-code>
+            # The tag is 16 base64url chars, alphabet [A-Za-z0-9_-], so it can
+            # legitimately contain "-". A naive split("-") breaks apart tags
+            # with dashes in them. Peel the fixed suffix off from the right
+            # with a regex instead, then take the chunk between prefix and
+            # suffix as the tag.
+            suffix = TRANSACTION_SUFFIX_PATTERN.search(canary_value)
+            if suffix:
+                tag = canary_value[len("CRYPTOCANARY-"):suffix.start()]
+                return tag if len(tag) == DEFAULT_TAG_LENGTH else None
 
         return None
