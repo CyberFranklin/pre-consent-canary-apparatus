@@ -6,6 +6,7 @@ core engine proves out in experiments.
 """
 
 from .engine import DEFAULT_PLACEHOLDER, RewriteEngine
+from .mitmproxy_addon import AddonEvent, RewriteProxyAddon, build_default_addon
 from .policy import (
     RewritePolicy,
     block_pre_consent_policy,
@@ -19,13 +20,16 @@ from .types import (
 )
 
 __all__ = [
+    "AddonEvent",
     "ConsentStateManager",
     "DEFAULT_PLACEHOLDER",
     "RewriteAction",
     "RewriteDecision",
     "RewriteEngine",
     "RewritePolicy",
+    "RewriteProxyAddon",
     "StateTransition",
     "block_pre_consent_policy",
+    "build_default_addon",
     "monitor_everything_policy",
 ]
