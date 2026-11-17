@@ -233,3 +233,6 @@ notebooks/.ipynb_checkpoints/
 
 # OS
 .DS_Store
+# Thesis chapter drafts kept local; delivered as Word via email
+thesis/chapters/*.md
+!thesis/chapters/06_implementation.md
